@@ -1,0 +1,4 @@
+%dw 2.0
+
+type auto_2f9cf07a_237a_45fd_a5da_712bd879f748_Output_Variables_requestBody = Any
+

@@ -1,0 +1,9 @@
+%dw 2.0
+
+type auto_ea96b528_705d_4d05_b34e_1b97ce4f4f77_Output_Variables_shareHolderDetails = Array<{ _?: java_lang_Object }>
+type java_lang_Object = {|  |} {"typeAlias": "Object",
+"class": "java.lang.Object",
+"typeId": "java.lang.Object"}
+
+
+

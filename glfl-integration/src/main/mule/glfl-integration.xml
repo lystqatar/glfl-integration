@@ -1,0 +1,1019 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<mule xmlns:java="http://www.mulesoft.org/schema/mule/java"
+	xmlns:db="http://www.mulesoft.org/schema/mule/db"
+	xmlns:http="http://www.mulesoft.org/schema/mule/http" xmlns="http://www.mulesoft.org/schema/mule/core"
+	xmlns:doc="http://www.mulesoft.org/schema/mule/documentation"
+	xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="
+	http://www.mulesoft.org/schema/mule/db http://www.mulesoft.org/schema/mule/db/current/mule-db.xsd 
+	http://www.mulesoft.org/schema/mule/http http://www.mulesoft.org/schema/mule/http/current/mule-http.xsd
+	http://www.mulesoft.org/schema/mule/core http://www.mulesoft.org/schema/mule/core/current/mule.xsd
+http://www.mulesoft.org/schema/mule/java http://www.mulesoft.org/schema/mule/java/current/mule-java.xsd">
+	<http:listener-config name="App_Server_Listner" doc:name="HTTP Listener config" doc:id="41d21cc8-ae1c-40af-8533-00cce11cbd64" >
+		<http:listener-connection host="0.0.0.0" port="8086" />
+	</http:listener-config>
+	<configuration-properties doc:name="Configuration properties" doc:id="94f0ee08-ca8e-4e5f-9b4c-ba9695078d44" file="application.properties" />
+	<http:request-config name="World_Check_API_V2" doc:name="HTTP Request configuration" doc:id="ee713f81-8ceb-4e70-9daa-cd8570335e6e" >
+		<http:request-connection protocol="HTTPS" host="api-worldcheck.refinitiv.com" />
+	</http:request-config>
+	<db:config name="CoreDB" doc:name="Database Config" doc:id="a6cb9d89-1fb0-434d-9ef3-c85378a31a4b" >
+		<db:generic-connection url="jdbc:postgresql://10.1.1.119:5432/new_glfl" driverClassName="org.postgresql.Driver" user="postgres" password="postgres123" />
+	</db:config>
+	<db:config name="OCPDB" doc:name="Database Config" doc:id="c8a75ef9-d824-4146-8887-83d1da295a22" >
+		<db:generic-connection url="jdbc:postgresql://localhost:5548/dbanking" driverClassName="org.postgresql.Driver" user="postgres" password="postgres" />
+	</db:config>
+	<http:request-config name="GLFL_OCP" doc:name="HTTP Request configuration" doc:id="6edfdcaa-4711-465a-9d04-0949af86d0a8" >
+		<http:request-connection host="localhost" port="8081" />
+	</http:request-config>
+		<http:request-config name="HTTP_Request_configuration" doc:name="Wathq HTTP Request configuration" doc:id="ee4bd630-aac9-4ea6-a38a-4a8f1cb5a05e" basePath="/sandbox/commercial-registration">
+		<http:request-connection protocol="HTTPS" host="api.wathq.sa"/>
+	</http:request-config>
+		<http:request-config name="HTTP_Request_configuration1" doc:name="HTTP Request configuration" doc:id="fd669964-ec21-401d-82d6-6011d112ef3a" basePath="/spl/national/address" >
+		<http:request-connection host="api.wathq.sa" protocol="HTTPS"/>
+	</http:request-config>
+	<http:request-config name="HTTP_Request_configuration2" doc:name="HTTP Request configuration" doc:id="be1a1d40-87f9-466b-84ca-b6ad77fea718" basePath="/sandbox/company-contract" >
+		<http:request-connection host="api.wathq.sa" protocol="HTTPS"/>
+	</http:request-config>
+    <flow name="send-emailFlow">
+
+        <scheduler doc:name="Scheduler" doc:id="1fb51df3-2ede-44e8-b836-fd4bc8009d2b" >
+			<scheduling-strategy >
+				<fixed-frequency frequency="5" timeUnit="SECONDS"/>
+			</scheduling-strategy>
+		</scheduler>
+
+		<db:select config-ref="CoreDB">
+                    <db:sql><![CDATA[
+                        SELECT id, record_key, screen_id, action 
+                        FROM email_notification
+                        WHERE proceed = 'N'
+                    ]]></db:sql>
+                </db:select>
+		<foreach doc:name="For Each" doc:id="c5a74222-facf-4f02-b03a-94b222bd8376" collection="#[payload]">
+			<choice doc:name="Choice" doc:id="ad0324d2-4283-4598-b0d5-e125f02b96e6">
+				<when expression='#[payload.screen_id == "100689"]'>
+
+                    <set-variable value="#[payload]" doc:name="Set Variable" doc:id="31c6f5b2-9eae-4573-94bd-c5ec023fa472" variableName="originalNotification" />
+					<db:select doc:name="Select" doc:id="80fd183b-b49b-48c9-9a55-4102731d5de9" config-ref="CoreDB">
+						<db:sql><![CDATA[SELECT * FROM lease_proposal 
+							WHERE numeric_1 = :record_key]]></db:sql>
+						<db:parameter-types />
+						<db:input-parameters><![CDATA[#[{"record_key": vars.originalNotification.record_key}]]]></db:input-parameters>
+					</db:select>
+					<set-variable value="#[payload]" doc:name="Set Variable" doc:id="6323bfe9-6455-4627-a6bf-75c03205d24c" variableName="leaseproposalresult"/>
+					<db:select config-ref="CoreDB">
+                        <db:sql><![CDATA[
+                            SELECT subject, message
+                            FROM Email_Template
+                            WHERE screen_id = :screen_id
+                              AND action = :action
+                        ]]></db:sql>
+                        <db:input-parameters><![CDATA[#[{
+                            "screen_id": vars.originalNotification.screen_id as String,
+                            "action": vars.originalNotification.action as String
+                        }]]]></db:input-parameters>
+                    </db:select>
+
+					<set-variable value="#[payload]" doc:name="Set Variable" doc:id="4ef95cff-f7f1-4d7a-af35-377f68dce1ed" variableName="templateResult"/>
+
+					<http:request method="POST" config-ref="GLFL_OCP" path="/callservice" target="emailServiceResult">
+						<http:body><![CDATA[#[%dw 2.0
+						output application/json
+						var processedMessage = vars.templateResult[0].message
+						    replace "{{numeric_1}}" with (vars.leaseproposalresult[0].numeric_1 as String default "")
+						    replace "{{text_2}}" with (vars.leaseproposalresult[0].text_2 as String default "")
+						    replace "{{numeric_2}}" with (vars.leaseproposalresult[0].numeric_2 as String default "")
+						    replace "{{numeric_3}}" with (vars.leaseproposalresult[0].numeric_3 as String default "")
+						    replace "{{numeric_4}}" with (vars.leaseproposalresult[0].numeric_4 as String default "")
+						---
+						{
+						    request: {
+						        to: vars.leaseproposalresult[0].text_13 default "",
+						        subject: vars.templateResult[0].subject default "",
+						        message: processedMessage,
+						        isHtml: true
+						    }
+						}]]]></http:body>
+						    <http:headers><![CDATA[#[output application/java
+						---
+						{
+						    "serviceKey": "sendApplicationEmail"
+						}]]]></http:headers>
+					</http:request>
+					<db:update config-ref="CoreDB">
+                        <db:sql><![CDATA[
+                            UPDATE email_notification
+                            SET proceed = 'Y'
+                            WHERE id = :id
+                        ]]></db:sql>
+                        <db:input-parameters><![CDATA[#[{"id": vars.originalNotification.id}]]]></db:input-parameters>
+                    </db:update>                
+			
+				
+</when>
+				<otherwise>
+				<set-payload value="The requested page could not be found." doc:name="Set Payload" doc:id="f4f08356-572e-4d8c-9a43-55b216a7aae8" />
+			</otherwise>
+			</choice>
+		
+</foreach>
+		<error-handler >
+			<on-error-propagate enableNotifications="true" logException="true" doc:name="On Error Propagate" doc:id="b16a0724-3ad8-4ba7-85ea-2dd41d2a7d6c" type="ANY">
+				<set-payload value='#[%dw 2.0&#10;output application/json&#10;---&#10;{&#10;    "Error" : error.description&#10;}]' doc:name="Set Payload" doc:id="0bdd3285-7fd2-4cb7-9bd5-2b8d3ead8e24" />
+			</on-error-propagate>
+		</error-handler>
+    
+
+</flow>
+
+	<flow name="glfl-integrationFlow" doc:id="3ff33fec-503b-4938-8b79-6c82d1c30a81" >
+		<http:listener doc:name="World Check Listner" doc:id="68795e79-3f66-40bd-a4bb-c7a4f7980463" config-ref="App_Server_Listner" path="/glflIntegration/*"/>
+		<choice doc:name="Choice" doc:id="8a8ce107-5d98-4c0d-8f40-9660bfba8df8" >
+			<when expression="#[attributes.relativePath contains 'worldCheck']">
+
+				<try doc:name="Try" doc:id="99574d49-e4f3-4567-a259-2e849f7dddbf" >
+				<set-variable value="#[payload]" doc:name="Store Original Payload" doc:id="12da6d13-3e11-4b41-bf58-38c7048ab8da" variableName="requestBody" />
+				<choice doc:name="Choice" doc:id="61dfa498-64d1-420b-9bfe-d58dd67b17d1">
+			<when expression='#[attributes.queryParams.serviceKey == "screeningRequest"]'>
+				<set-variable value="post" doc:name="Specify Http method" doc:id="7e952b3c-05c2-469c-ae11-854c80d50804" variableName="method" />
+				<set-variable value="/v2/cases/screeningRequest" doc:name="Prepare Path" doc:id="f9a94c60-c006-4d6f-aa85-7c006ab9bb27" variableName="path" />
+				<set-payload value='#[%dw 2.0&#10;output application/json&#10;---&#10;{&#10;    "entityType" : vars.requestBody.entityType,&#10;    "groupId" : "${worldCheck.groupId}",&#10;    "providerTypes":vars.requestBody.providerTypes,&#10;    "caseScreeningState":vars.requestBody.caseScreeningState,&#10;    "name":vars.requestBody.name,&#10;    "nameTransposition":vars.requestBody.nameTransposition,&#10;    "secondaryFields":vars.secondaryFields&#10;    &#10;}]' doc:name="Add Group ID to the Payload" doc:id="53299740-123f-4399-9698-128a909a7364" />
+				<set-variable value="#[payload]" doc:name="Set the new Payload" doc:id="628d0883-0a11-42b9-8efe-fd14fdc9b5e0" variableName="requestBody" />
+				<flow-ref doc:name="Calc HMAC" doc:id="1777843d-cd0b-4475-8168-8047c827a43a" name="Generate_HMAC_Signature" />
+				<try doc:name="Try" doc:id="9ba45afe-e555-41c1-b593-0e07454573b5">
+					<http:request method="POST" doc:name="Screening Request" doc:id="654af72b-6901-4923-bb3a-8678202acd01" config-ref="World_Check_API_V2" path="#[vars.path]">
+						<http:body><![CDATA[#[vars.requestBody]]]></http:body>
+						<http:headers><![CDATA[#[output application/java
+---
+{
+	"Authorization" : payload["Authorization"],
+	"Date" : payload["Date"],
+	"Content-Type" : "application/json",
+	"Content-Length" : payload["Content-Length"],
+			
+		
+	
+	
+}]]]></http:headers>
+					</http:request>
+					<error-handler>
+						<on-error-continue enableNotifications="true" logException="true" doc:name="On Error Continue" doc:id="f28aa020-a00a-430d-95af-b29ec61edaf6">
+							<flow-ref doc:name="Error Handling" doc:id="73e127b3-bb97-41ae-8725-1b32f2c462a4" name="Error_Hanldin_Flow" />
+						</on-error-continue>
+					</error-handler>
+				</try>
+			</when>
+				<when expression='#[attributes.queryParams.serviceKey == "getResultCollection"]'>
+				<set-variable value="get" doc:name="Specify Http Method" doc:id="444bc8ad-b543-4646-81f8-4f4cf241980b" variableName="method" />
+				<set-variable value='#["/v2/cases/"++ attributes.queryParams.caseSystemId ++ "/results"]' doc:name="Prepare Path" doc:id="39c2d0f5-a2e3-4e3e-b48e-ae126d5b3995" variableName="path" />
+				<set-variable value='#[""]' doc:name="Set Variable" doc:id="8f6edfc3-19fb-45f4-b316-cdd21ba66ef7" variableName="requestBody" />
+				<flow-ref doc:name="Flow Reference" doc:id="9e750184-90d3-452e-9009-b6f504c4a72b" name="Generate_HMAC_Signature" />
+				<try doc:name="Try" doc:id="1423c1c9-8726-4d78-bb01-6344f7c76c5c">
+					<http:request method="GET" doc:name="Get Result Collection of Screening Case" doc:id="af3ef515-1eea-4696-9958-5bf86fc2f881" config-ref="World_Check_API_V2" path="#[vars.path]">
+						<http:body><![CDATA[#[%dw 2.0
+output application/json
+---
+null]]]></http:body>
+						<http:headers><![CDATA[#[output application/java
+---
+{
+	"Authorization" : payload["Authorization"],
+	"Date" : payload["Date"]
+}]]]></http:headers>
+					</http:request>
+					<error-handler>
+						<on-error-continue enableNotifications="true" logException="true" doc:name="On Error Continue" doc:id="185c5952-ec86-47ce-9d09-1718f9c9d732">
+							<flow-ref doc:name="Error Handling" doc:id="89df9a32-9c5e-4cf6-9dbb-7c05ae1befeb" name="Error_Hanldin_Flow" />
+						</on-error-continue>
+					</error-handler>
+				</try>
+				
+				
+</when>
+			<when expression='#[attributes.queryParams.serviceKey == "getResolutionToolKit"]'>
+				<set-variable value="get" doc:name="Specify Http Method" doc:id="7c9ee58d-be4d-4667-8eda-501e58e4bdee" variableName="method" />
+				<set-variable value='#["/v2/groups/${worldCheck.groupId}/resolutionToolkit"]' doc:name="Prepare Path" doc:id="47b573d0-e6f2-488e-9154-4e48896d3f55" variableName="path" />
+				<set-variable value='#[""]' doc:name="Set Variable" doc:id="8474f963-f3f1-4a8b-adfb-c2632256a876" variableName="requestBody" />
+				<flow-ref doc:name="Flow Reference" doc:id="00595716-a43a-4ff5-99f0-56caa43f6ad2" name="Generate_HMAC_Signature" />
+				<try doc:name="Try" doc:id="26ff606b-ce2c-42a1-9ef0-83bb99301f7c">
+					<http:request method="GET" doc:name="Get Resolution Tool Kit" doc:id="61de52c6-d552-4c5c-b830-fad6f486b48c" config-ref="World_Check_API_V2" path="#[vars.path]">
+						<http:body><![CDATA[#[%dw 2.0
+output application/json
+---
+null]]]></http:body>
+						<http:headers><![CDATA[#[output application/java
+---
+{
+	"Authorization" : payload["Authorization"],
+	"Date" : payload["Date"]
+}]]]></http:headers>
+					</http:request>
+					<error-handler>
+						<on-error-continue enableNotifications="true" logException="true" doc:name="On Error Continue" doc:id="16d559cf-7beb-43cd-ad2a-872a0d0487be">
+							<flow-ref doc:name="Error Handling" doc:id="a6ba6bfa-47f5-493b-8f3a-1e5ab03cdf68" name="Error_Hanldin_Flow" />
+						</on-error-continue>
+					</error-handler>
+				</try>
+				<set-variable value="#[payload]" doc:name="Set Variable" doc:id="c806ed2e-c8eb-490c-b0d4-397faaded813" variableName="response" />
+				<flow-ref doc:name="Flow Reference" doc:id="db97cd48-c1b2-4189-b9ce-33f915ea2b6d" name="FormatResolutionToolKit" />
+				<set-payload value='#[%dw 2.0&#10;output application/json&#10;---&#10;read(payload, "application/json")]' doc:name="Set Payload" doc:id="424cf5f8-be42-441c-aa2c-5d75fd4f2fdb" />
+				
+				
+
+</when>
+		<when expression='#[attributes.queryParams.serviceKey == "resolveResult"]'>
+				<set-variable value="put" doc:name="Specify Http Method" doc:id="53742eec-43b5-4743-b1d8-0f07f5b1e44e" variableName="method" />
+				<set-variable value='#["/v2/cases/"++ attributes.queryParams.caseSystemId ++"/results/resolution"]' doc:name="Prepare Path" doc:id="55cf4e4f-2d6c-4329-8f69-e12b71876a8e" variableName="path" />
+				<flow-ref doc:name="Flow Reference" doc:id="69f23d28-549f-4fa0-85d7-eb0fcd114440" name="Generate_HMAC_Signature" />
+				<try doc:name="Try" doc:id="9045175e-65c9-45ac-9fff-802b43323b14">
+					<http:request method="PUT" doc:name="Resolve Specific Result" doc:id="cbe46699-88e3-4b5c-b1db-c12d1cb55a9e" config-ref="World_Check_API_V2" path="#[vars.path]">
+						<http:body><![CDATA[#[vars.requestBody]]]></http:body>
+						<http:headers><![CDATA[#[output application/java
+---
+{
+	"Authorization" : payload["Authorization"],
+	"Date" : payload["Date"],
+	"Content-Type" : "application/json",
+	"Content-Length" : payload["Content-Length"]
+}]]]></http:headers>
+					</http:request>
+					<error-handler>
+						<on-error-continue enableNotifications="true" logException="true" doc:name="On Error Continue" doc:id="a9e27d92-ef33-4d21-be05-0fc2a2568dbb">
+							<flow-ref doc:name="Error Handling" doc:id="91e69838-bee1-4d65-a3c2-226d8fd28335" name="Error_Hanldin_Flow" />
+						</on-error-continue>
+					</error-handler>
+				</try>
+				
+				
+</when>
+			<when expression='#[attributes.queryParams.serviceKey == "requestReport"]'>
+				<set-variable value="post" doc:name="Specify Http method" doc:id="1379f64b-ac1a-4521-a5f8-ec7109c59acb" variableName="method" />
+				<set-variable value="/v2/reports" doc:name="Prepare Path" doc:id="00fd7ff8-26e5-4e48-83db-e7266619ef45" variableName="path" />
+				<set-variable value="#[payload]" doc:name="Set the new Payload" doc:id="33fa22f8-ad58-43d2-8266-fc7e9395d0b1" variableName="requestBody" />
+				<flow-ref doc:name="Calc HMAC" doc:id="361b923c-f4c7-4d94-bd9f-bfab8671a42b" name="Generate_HMAC_Signature" />
+				<try doc:name="Try" doc:id="4c6c8f7b-12aa-4c0e-bb7b-591235c3c2e4">
+					<http:request method="POST" doc:name="Report Request" doc:id="82d37591-d744-41e8-b13e-36c4d4967e9a" config-ref="World_Check_API_V2" path="#[vars.path]">
+						<http:body><![CDATA[#[vars.requestBody]]]></http:body>
+						<http:headers><![CDATA[#[output application/java
+---
+{
+	"Authorization" : payload["Authorization"],
+	"Date" : payload["Date"],
+	"Content-Type" : "application/json",
+	"Content-Length" : payload["Content-Length"],
+			
+		
+	
+	
+}]]]></http:headers>
+					</http:request>
+					<error-handler>
+						<on-error-continue enableNotifications="true" logException="true" doc:name="On Error Continue" doc:id="8dc630d3-510e-4792-9a0f-8d637183274c">
+							<flow-ref doc:name="Error Handling" doc:id="c080dd9d-12e6-4171-b1e2-fb9d544044f1" name="Error_Hanldin_Flow" />
+						</on-error-continue>
+					</error-handler>
+				</try>
+			</when>
+						<when expression='#[attributes.queryParams.serviceKey == "getReportStatus"]'>
+				<set-variable value="get" doc:name="Specify Http Method" doc:id="ea164a6e-349c-4223-b587-3f00f03d6a18" variableName="method" />
+				<set-variable value='#["/v2/reports/"++ attributes.queryParams.reportId ++ "/status"]' doc:name="Prepare Path" doc:id="00530d28-809f-49f1-afc7-856872cc6f7e" variableName="path" />
+				<set-variable value='#[""]' doc:name="Set Variable" doc:id="53d5c9ff-9845-4a42-aa95-561c99451476" variableName="requestBody" />
+				<flow-ref doc:name="Flow Reference" doc:id="fe3723e9-7c1b-4a8b-a545-813f26f74041" name="Generate_HMAC_Signature" />
+				<try doc:name="Try" doc:id="441ee8ec-63ea-45f5-be2a-6841041fd9ae">
+					<http:request method="GET" doc:name="Get Report Status" doc:id="3fabba68-22b6-4ba7-8054-9da322877129" config-ref="World_Check_API_V2" path="#[vars.path]">
+						<http:body><![CDATA[#[%dw 2.0
+output application/json
+---
+null]]]></http:body>
+						<http:headers><![CDATA[#[output application/java
+---
+{
+	"Authorization" : payload["Authorization"],
+	"Date" : payload["Date"]
+}]]]></http:headers>
+					</http:request>
+					<error-handler>
+						<on-error-continue enableNotifications="true" logException="true" doc:name="On Error Continue" doc:id="2c3c4628-ce2e-457d-ad35-dae01a60cfcb">
+							<flow-ref doc:name="Error Handling" doc:id="c66b284c-4947-4634-90b3-07ff4744a6f9" name="Error_Hanldin_Flow" />
+						</on-error-continue>
+					</error-handler>
+				</try>
+				
+				
+
+</when>
+					<when expression='#[attributes.queryParams.serviceKey == "downloadReport"]'>
+				<set-variable value="get" doc:name="Specify Http Method" doc:id="8eceeaeb-35b2-4ac9-b8c4-646a887f706a" variableName="method" />
+				<set-variable value='#["/v2/reports/"++ attributes.queryParams.reportId]' doc:name="Prepare Path" doc:id="d2be9334-5d86-4446-ae5a-1a571795889d" variableName="path" />
+				<set-variable value='#[""]' doc:name="Set Variable" doc:id="ef8408b7-a462-4b0b-bb5a-31baccedbb0d" variableName="requestBody" />
+				<flow-ref doc:name="Flow Reference" doc:id="224588ea-dfaf-4a67-a4de-159436250f82" name="Generate_HMAC_Signature" />
+				<try doc:name="Try" doc:id="3f3e1c2f-69ca-4d39-870b-2559c24b8c44">
+					<http:request method="GET" doc:name="Download Report" doc:id="4bb4c970-c0f9-487f-bcea-c7b460ee1012" config-ref="World_Check_API_V2" path="#[vars.path]">
+						<http:body><![CDATA[#[%dw 2.0
+output application/json
+---
+null]]]></http:body>
+						<http:headers><![CDATA[#[output application/java
+---
+{
+	"Authorization" : payload["Authorization"],
+	"Date" : payload["Date"]
+}]]]></http:headers>
+					</http:request>
+					<set-variable value="#[%dw 2.0&#10;    output application/octet-stream&#10;    ---&#10;    payload]" doc:name="Set Variable" doc:id="53e99f0a-2b40-4347-a9ac-916611802700" variableName="reportResponse" />
+								<set-payload value="#[%dw 2.0&#10;import * from dw::core::Binaries&#10;output text/plain&#10;---&#10;toBase64(payload as Binary)]" doc:name="Set Payload" doc:id="61a44cc6-b715-44d4-ac53-864a8dd2d952" />
+								<error-handler>
+						<on-error-continue enableNotifications="true" logException="true" doc:name="On Error Continue" doc:id="7bf9c75b-9d79-48c9-b27e-333da8ceccd9">
+							<flow-ref doc:name="Error Handling" doc:id="1d6c2883-ceac-409e-bf51-45b8570e721f" name="Error_Hanldin_Flow" />
+						</on-error-continue>
+					</error-handler>
+				</try>
+				
+
+</when>
+<when expression='#[attributes.queryParams.serviceKey == "getCustomFields"]'>
+				<set-variable value="get" doc:name="Specify Http Method" doc:id="66d5bc2c-100a-4a50-99c6-9309022acbd1" variableName="method" />
+				<set-variable value='#["/v2/groups/${worldCheck.groupId}/caseTemplate"]' doc:name="Prepare Path" doc:id="eb8a69a2-fb60-4817-b20c-59677e4472ae" variableName="path" />
+				<set-variable value='#[""]' doc:name="Set Variable" doc:id="55bcb650-ac1b-4397-ae64-aaf53cf5381b" variableName="requestBody" />
+				<flow-ref doc:name="Flow Reference" doc:id="4b210b08-adce-4640-ab3f-e9fa12d76089" name="Generate_HMAC_Signature" />
+				<try doc:name="Try" doc:id="9368f5cd-172a-4f05-8252-14e825464748">
+					<http:request method="GET" doc:name="Get Custom Fields" doc:id="8804b2bd-d5ab-40fe-ab32-b9bb4d4550f7" config-ref="World_Check_API_V2" path="#[vars.path]">
+						<http:body><![CDATA[#[%dw 2.0
+output application/json
+---
+null]]]></http:body>
+						<http:headers><![CDATA[#[output application/java
+---
+{
+	"Authorization" : payload["Authorization"],
+	"Date" : payload["Date"]
+}]]]></http:headers>
+					</http:request>
+					<error-handler>
+						<on-error-continue enableNotifications="true" logException="true" doc:name="On Error Continue" doc:id="b2e82231-6f6f-4fad-b1ee-101e3d874d10">
+							<flow-ref doc:name="Error Handling" doc:id="614673f9-716e-484d-b956-1d1f7bb05a95" name="Error_Hanldin_Flow" />
+						</on-error-continue>
+					</error-handler>
+				</try>
+			</when>
+			<when expression='#[attributes.queryParams.serviceKey == "rejectCustomer"]'>
+				<set-variable value="#[attributes.queryParams.cifId]" doc:name="Set Variable" doc:id="f65ffa99-a45d-4540-b483-ba207485d5a4" variableName="cifId" />
+				<db:update doc:name="Update" doc:id="ddab5c1e-e94f-45c6-9c87-2fc96c0222cd" config-ref="CoreDB">
+					<db:sql><![CDATA[UPDATE S001_201000 SET S101000_0001 = 3 where S201000_0001 = :cifId]]></db:sql>
+					<db:input-parameters><![CDATA[#[{
+	"cifId" : vars.cifId
+}]]]></db:input-parameters>
+				</db:update>
+
+			</when>
+			<otherwise>
+				<set-payload value='#[%dw 2.0&#10;output application/json&#10;---&#10;{&#10;    "Message" : "Bad Operation"&#10;}]' doc:name="No Such Service" doc:id="82677ec6-9036-4d74-a1c1-0f3ce6b91976" />
+			</otherwise>
+		</choice>
+					<error-handler >
+						<on-error-propagate enableNotifications="true" logException="true" doc:name="On Error Propagate" doc:id="9bc7cc2d-75ca-4c46-b34a-da1bdaa4f48e" type="ANY" >
+							<set-payload value='#[%dw 2.0&#10;output application/json&#10;---&#10;{&#10;    "Error" : error.description&#10;}]' doc:name="Return Error" doc:id="58e5ec62-0b6e-4887-aa45-9baef578aa53" />
+						</on-error-propagate>
+					</error-handler>				
+</try>
+			</when>
+			<when expression="#[attributes.relativePath contains 'wathq']">
+
+								
+				<try doc:name="Try" doc:id="4aec0b64-7b64-4c77-9389-6e27a879edd5" >
+				
+				<!-- Original Wathq Logic -->
+				<set-variable doc:name="Set clientKey" variableName="clientKey" value="${secure.client.key}"/>
+				
+				<!-- Get serviceKey from query parameter -->
+				<set-variable value="#[attributes.queryParams.serviceKey]" doc:name="Set serviceKey from query param" variableName="serviceKey"/>
+<choice doc:name="Endpoint Type Router">
+					<!-- Full Info Endpoint -->
+					<when expression="#[vars.serviceKey == 'getFullInfo']">
+						<!-- Get resourceId for this endpoint -->
+						<set-variable value="#[attributes.queryParams.resourceId]" doc:name="Set resourceId" variableName="resourceId"/>
+						<set-variable value="#[attributes.queryParams.language]" doc:name="Set Language" doc:id="4ae7e14f-28b8-4ceb-929b-d55adc8eca61" variableName="language"/>
+						<logger level="INFO" message="#['Calling Wathq API for fullinfo with ID: ' ++ vars.resourceId]" />
+						<http:request method="GET" doc:name="GET /fullinfo/{id}" config-ref="HTTP_Request_configuration" path="#['/fullinfo/' ++ vars.resourceId ++ '?language=' ++ vars.language]" responseTimeout="30000">
+							<http:headers><![CDATA[#[output application/java
+---
+{
+	"apiKey" : vars.clientKey
+}]]]></http:headers>
+							<http:response-validator>
+								<http:success-status-code-validator values="200,201" />
+							</http:response-validator>
+						</http:request>
+						<set-variable value="#[attributes.headers]" variableName="responseHeaders" doc:name="Store Response Headers" />
+					
+</when>
+
+					<when expression="#[vars.serviceKey == 'getInfo']">
+						<!-- Get resourceId for this endpoint -->
+						<set-variable value="#[attributes.queryParams.resourceId]" doc:name="Set resourceId" variableName="resourceId"/>
+						<set-variable value="#[attributes.queryParams.language]" doc:name="Set Language" doc:id="355023f4-1e90-4d36-b96d-b4a3b2abfa04" variableName="language"/>
+						<logger level="INFO" message="#['Calling Wathq API for info with ID: ' ++ vars.resourceId]" />
+						<http:request method="GET" doc:name="GET /info/{id}" config-ref="HTTP_Request_configuration" path="#['/info/' ++ vars.resourceId ++ '?language=' ++ vars.language]" responseTimeout="30000">
+							<http:headers><![CDATA[#[output application/java
+---
+{
+	"apiKey" : vars.clientKey
+}]]]></http:headers>
+							<http:response-validator>
+								<http:success-status-code-validator values="200,201" />
+							</http:response-validator>
+						</http:request>
+						<set-variable value="#[attributes.headers]" variableName="responseHeaders" doc:name="Store Response Headers" />
+					
+</when>
+
+					<when expression="#[vars.serviceKey == 'getBranches']">
+						<!-- Get resourceId for this endpoint -->
+						<set-variable value="#[attributes.queryParams.resourceId]" doc:name="Set resourceId" variableName="resourceId"/>
+						<set-variable value="#[attributes.queryParams.language]" doc:name="Set Language" doc:id="4c40d837-a92a-42c6-b89d-f754247a5444" variableName="language"/>
+						<logger level="INFO" message="#['Calling Wathq API for branches with ID: ' ++ vars.resourceId]" />
+						<http:request method="GET" doc:name="GET /branches/{id}" config-ref="HTTP_Request_configuration" path="#['/branches/' ++ vars.resourceId ++ '?language=' ++ vars.language]" responseTimeout="30000">
+							<http:headers><![CDATA[#[output application/java
+---
+{
+	"apiKey" : vars.clientKey
+}]]]></http:headers>
+							<http:response-validator>
+								<http:success-status-code-validator values="200,201" />
+							</http:response-validator>
+						</http:request>
+						<set-variable value="#[attributes.headers]" variableName="responseHeaders" doc:name="Store Response Headers" />
+					
+</when>
+
+					<when expression="#[vars.serviceKey == 'getStatus']">
+						<!-- Get resourceId for this endpoint -->
+						<set-variable value="#[attributes.queryParams.resourceId]" doc:name="Set resourceId" variableName="resourceId"/>
+						<set-variable value="#[attributes.queryParams.language]" doc:name="Set Language" doc:id="1f001281-199e-4eac-9896-662e5a461a2d" variableName="language"/>
+						<logger level="INFO" message="#['Calling Wathq API for status with ID: ' ++ vars.resourceId]" />
+						<http:request method="GET" doc:name="GET /status/{id}" config-ref="HTTP_Request_configuration" path="#['/status/' ++ vars.resourceId ++ '?language=' ++ vars.language]" responseTimeout="30000">
+							<http:headers><![CDATA[#[output application/java
+---
+{
+	"apiKey" : vars.clientKey
+}]]]></http:headers>
+							<http:response-validator>
+								<http:success-status-code-validator values="200,201" />
+							</http:response-validator>
+						</http:request>
+						<set-variable value="#[attributes.headers]" variableName="responseHeaders" doc:name="Store Response Headers" />
+					
+</when>
+					
+					<!-- Capital Endpoint -->
+					<when expression="#[vars.serviceKey == 'getCapital']">
+						<!-- Get resourceId for this endpoint -->
+						<set-variable value="#[attributes.queryParams.resourceId]" doc:name="Set resourceId" variableName="resourceId"/>
+						<set-variable value="#[attributes.queryParams.language]" doc:name="Set Language" doc:id="a59bf070-fbcb-4a6b-8fab-e35c323feab6" variableName="language"/>
+						<logger level="INFO" message="#['Calling Wathq API for capital with ID: ' ++ vars.resourceId]" />
+						<http:request method="GET" doc:name="GET /capital/{id}" config-ref="HTTP_Request_configuration" path="#['/capital/' ++ vars.resourceId ++ '?language=' ++ vars.language]" responseTimeout="30000">
+							<http:headers><![CDATA[#[output application/java
+---
+{
+	"apiKey" : vars.clientKey
+}]]]></http:headers>
+							<http:response-validator>
+								<http:success-status-code-validator values="200,201" />
+							</http:response-validator>
+						</http:request>
+						<set-variable value="#[attributes.headers]" variableName="responseHeaders" doc:name="Store Response Headers" />
+					
+</when>
+
+					<when expression="#[vars.serviceKey == 'getManagers']">
+						<!-- Get resourceId for this endpoint -->
+						<set-variable value="#[attributes.queryParams.resourceId]" doc:name="Set resourceId" variableName="resourceId"/>
+						<set-variable value="#[attributes.queryParams.language]" doc:name="Set Language" doc:id="34f82bf2-05bc-43f6-ae78-378f4cbdd176" variableName="language"/>
+						<logger level="INFO" message="#['Calling Wathq API for managers with ID: ' ++ vars.resourceId]" />
+						<http:request method="GET" doc:name="GET /managers/{id}" config-ref="HTTP_Request_configuration" path="#['/managers/' ++ vars.resourceId ++ '?language=' ++ vars.language]" responseTimeout="30000">
+							<http:headers><![CDATA[#[output application/java
+---
+{
+	"apiKey" : vars.clientKey
+}]]]></http:headers>
+							<http:response-validator>
+								<http:success-status-code-validator values="200,201" />
+							</http:response-validator>
+						</http:request>
+						<set-variable value="#[attributes.headers]" variableName="responseHeaders" doc:name="Store Response Headers" />
+					
+</when>
+
+					<when expression="#[vars.serviceKey == 'getOwners']">
+						<!-- Get resourceId for this endpoint -->
+						<set-variable value="#[attributes.queryParams.resourceId]" doc:name="Set resourceId" variableName="resourceId"/>
+						<set-variable value="#[attributes.queryParams.language]" doc:name="Set Language" doc:id="c1d455e8-f09e-4a0b-80ae-ce37cf8fb458" variableName="language"/>
+						<logger level="INFO" message="#['Calling Wathq API for owners with ID: ' ++ vars.resourceId]" />
+						<http:request method="GET" doc:name="GET /owners/{id}" config-ref="HTTP_Request_configuration" path="#['/owners/' ++ vars.resourceId ++ '?language=' ++ vars.language]" responseTimeout="30000">
+							<http:headers><![CDATA[#[output application/java
+---
+{
+	"apiKey" : vars.clientKey
+}]]]></http:headers>
+							<http:response-validator>
+								<http:success-status-code-validator values="200,201" />
+							</http:response-validator>
+						</http:request>
+						<set-variable value="#[attributes.headers]" variableName="responseHeaders" doc:name="Store Response Headers" />
+					
+</when>
+
+					<when expression="#[vars.serviceKey == 'getRelated']">
+						<!-- Get resourceId and IdType for this endpoint -->
+						<set-variable value="#[attributes.queryParams.resourceId]" doc:name="Set resourceId" variableName="resourceId"/>
+						<set-variable value="#[attributes.queryParams.IdType]" doc:name="Set IdType" variableName="IdType"/>
+						<set-variable value="#[attributes.queryParams.language]" doc:name="Set Language" doc:id="ea18fa63-29c5-4d82-a2f1-321b58caebc0" variableName="language"/>
+						<logger level="INFO" message="#['Calling Wathq API for related with ID: ' ++ vars.resourceId ++ ' and IdType: ' ++ vars.IdType]" />
+						<http:request method="GET" doc:name="GET /related/{id}/{idType}" 
+						              config-ref="HTTP_Request_configuration" 
+						              path="#['/related/' ++ vars.resourceId ++ '/' ++ vars.IdType ++ '?language=' ++ vars.language]" 
+						              responseTimeout="30000">
+							<http:headers><![CDATA[#[output application/java
+---
+{
+	"apiKey" : vars.clientKey
+}]]]></http:headers>
+							<http:response-validator>
+								<http:success-status-code-validator values="200,201" />
+							</http:response-validator>
+						</http:request>
+						<set-variable value="#[attributes.headers]" variableName="responseHeaders" doc:name="Store Response Headers" />
+					
+</when>
+
+					<when expression="#[vars.serviceKey == 'getOwns']">
+						<!-- Get resourceId and IdType for this endpoint -->
+						<set-variable value="#[attributes.queryParams.resourceId]" doc:name="Set resourceId" variableName="resourceId"/>
+						<set-variable value="#[attributes.queryParams.IdType]" doc:name="Set IdType" variableName="IdType"/>
+						<logger level="INFO" message="#['Calling Wathq API for owns with ID: '++ vars.resourceId ++ ' and IdType: ' ++ vars.IdType]" />
+						<http:request method="GET" doc:name="GET /owns/{id}/{idType}" config-ref="HTTP_Request_configuration" path="#['/owns/' ++ vars.resourceId ++ &quot;/&quot; ++ vars.IdType]" responseTimeout="30000">
+							<http:headers><![CDATA[#[output application/java
+---
+{
+	"apiKey" : vars.clientKey
+}]]]></http:headers>
+							<http:response-validator>
+								<http:success-status-code-validator values="200,201" />
+							</http:response-validator>
+						</http:request>
+						<set-variable value="#[attributes.headers]" variableName="responseHeaders" doc:name="Store Response Headers" />
+					</when>
+
+					<when expression="#[vars.serviceKey == 'getAddressInfo']">
+						<set-variable value="#[attributes.queryParams.crNumber]" doc:name="Set crNumber" doc:id="8d3cf8e1-6f11-413c-b71e-276d13c58366" variableName="crNumber"/>
+						<logger level="INFO" doc:name="Logger" doc:id="65290a06-21e3-4356-b97b-1331f083dc0f" message="#['Calling Wathq API for Address info with crNumber: ' ++ vars.crNumber]"/>
+						<http:request method="GET" doc:name="GET /AddressInfo/{crnumber}" doc:id="dd36ff53-da1c-4f78-bf6a-ec417956ade5" config-ref="HTTP_Request_configuration1" path="#['/info/' ++ vars.crNumber]">
+							<http:headers ><![CDATA[#[output application/java
+---
+{
+	"apiKey" : vars.clientKey
+}]]]></http:headers>
+						</http:request>
+						<set-variable value="#[attributes.headers]" doc:name="Store Response headers" doc:id="ac9528e2-fb66-44e8-8f91-43880ee5f0c9" variableName="responseHeaders"/>
+					</when>
+					<when expression="#[vars.serviceKey == 'getContractInfo']">
+						<set-variable value="#[attributes.queryParams.crNationalNumber]" doc:name="Set crNationalNumber" doc:id="bc804ab5-0850-4c9d-8c76-8f427022310b" variableName="crNationalNumber"/>
+						<set-variable value="#[attributes.queryParams.language]" doc:name="Set Language" doc:id="4ad455ab-11f8-4c7f-be92-c568f6912c43" variableName="language"/>
+						<logger level="INFO" doc:name="Logger" doc:id="2e6da06f-0fcb-4ff1-aecd-43431fcc47fa" message="#['Calling Wathq API for contract info with crNumber: ' ++ vars.crNationalNumber]"/>
+						<http:request method="GET" doc:name="GET /ContractInfo/{crnationalNumber}" doc:id="4a4f3da0-f23a-4210-be65-b5e5c758e1e3" config-ref="HTTP_Request_configuration2" path="#['/info/' ++ vars.crNationalNumber ++ '?language=' ++ vars.language]">
+							<http:headers ><![CDATA[#[output application/java
+---
+{
+	"apiKey" : vars.clientKey
+}]]]></http:headers>
+						</http:request>
+						<set-variable value="#[attributes.headers]" doc:name="Store Response headers" doc:id="7d011303-8c13-464e-8240-c92a5e3c99e4" variableName="responseHeaders"/>
+					</when>
+					<when expression="#[vars.serviceKey == 'getContractManager']">
+						<set-variable value="#[attributes.queryParams.crNationalNumber]" doc:name="Set crNationalNumber" doc:id="4a3cad04-61b2-4939-af0c-f55b3a3583a8" variableName="crNationalNumber"/>
+						<set-variable value="#[attributes.queryParams.resourceId]" doc:name="Set resourceId" doc:id="2e3a93ec-ff17-4884-abca-3a1d8f3c757e" variableName="resourceId"/>
+						<set-variable value="#[attributes.queryParams.IdType]" doc:name="Set IdType" doc:id="801de72c-aa95-4aef-93e1-5e623e90f8f4" variableName="IdType"/>
+						<set-variable value="#[attributes.queryParams.language]" doc:name="Set Language" doc:id="d48e8f5f-840d-436b-bfe5-97507fe40a36" variableName="language"/>
+						<logger level="INFO" doc:name="Logger" doc:id="6b20a9e8-2e2d-4a0d-9540-debe9664a86f" message="#['Calling Wathq API for contract manager with crNationalNumber:' ++ vars.crNationalNumber ++ 'ID: ' ++ vars.resourceId ++ ' and IdType: ' ++ vars.IdType]"/>
+						<http:request method="GET" doc:name="GET /ContractManager/{crnationalNumber}" doc:id="9dde66be-e377-428d-8fe7-e7899e14d564" config-ref="HTTP_Request_configuration2" path="#['/manager/' ++ vars.crNationalNumber ++ &quot;/&quot; ++ vars.resourceId ++ &quot;/&quot; ++ vars.IdType ++ '?language=' ++ vars.language]">
+							<http:headers ><![CDATA[#[output application/java
+---
+{
+	"apiKey" : vars.clientKey
+}]]]></http:headers>
+						</http:request>
+						<set-variable value="#[attributes.headers]" doc:name="Store Response headers" doc:id="75cad2bd-5711-4af5-86e8-8602ed377a67" variableName="responseHeaders"/>
+					</when>
+					<otherwise>
+						<set-variable value="400" variableName="httpStatus" doc:name="Set Status 400" />
+						<set-payload value='#[output application/json &#10;--- &#10;{&#10;	"status": "Bad Request", &#10;	"message": "Invalid or missing serviceKey parameter. Valid values: getFullInfo, getInfo, getBranches, getStatus, getCapital, getManagers, getOwners, getRelated, getOwns, getAddressInfo, getContractInfo, getContractManager.",&#10;	"providedServiceKey": vars.serviceKey,&#10;}]' doc:name="Set Invalid Endpoint Payload" />
+					</otherwise>
+				</choice>
+					<error-handler >
+						<on-error-continue enableNotifications="true" logException="true" doc:name="On Error Continue1" doc:id="0f01f430-ccdf-4d27-94ed-e53c8308d8d8" type="HTTP:UNAUTHORIZED" >
+							<set-variable value="401" doc:name="Set Status 40" doc:id="8ceff2a1-d4f0-4cf9-a2bc-acf39943fb86" variableName="httpStatus" />
+							<set-payload value='#[output application/json &#10;--- &#10;{&#10;	"status": "Unauthorized", &#10;	"message": "Wathq API authentication failed",&#10;	"details": error.description&#10;}]' doc:name="Set Error Payload" doc:id="2d81ebcc-1a90-4df0-8c59-a3c4df03f878" />
+						</on-error-continue>
+						<on-error-continue enableNotifications="true" logException="true" doc:name="On Error Continue2" doc:id="188f1981-e2fe-484e-877e-cd48ba5f881f" type="HTTP:NOT_FOUND" >
+							<set-variable value="404" doc:name="Set Status 40" doc:id="2dc4e424-8801-49bd-9132-6f7651e8d58e" variableName="httpStatus" />
+							<set-payload value='#[output application/json &#10;--- &#10;{&#10;	"status": "Not Found", &#10;	"message": "Resource not found in Wathq API",&#10;	"details": error.description&#10;}]' doc:name="Set Error Payload" doc:id="ee524d21-4f1a-4974-a1b2-b06b44672395" />
+						</on-error-continue>
+						<on-error-continue enableNotifications="true" logException="true" doc:name="On Error Continue3" doc:id="488d3baa-3c5f-4eb3-ba7b-6125a84bd636" type="HTTP:BAD_REQUEST" >
+							<set-variable value="400" doc:name="Set Status 40" doc:id="c6f131ac-823f-4b1f-8670-3b9972ea1c93" variableName="httpStatus" />
+							<set-payload value='#[output application/json &#10;--- &#10;{&#10;	"status": "Bad Request", &#10;	"message": "Invalid request to Wathq API",&#10;	"details": error.description&#10;}]' doc:name="Set Error Payload" doc:id="e8e56951-92ad-4b8d-b6d9-2a8b780200ff" />
+						</on-error-continue>
+						<on-error-continue enableNotifications="true" logException="true" doc:name="On Error Continue4" doc:id="bdd45117-35fc-40ed-af74-bd38d68c269a" type="HTTP:TIMEOUT" >
+							<set-variable value="504" doc:name="Set Status 50" doc:id="4ff1c860-34bc-4028-8917-bb1239278501" variableName="httpStatus" />
+							<set-payload value='#[output application/json &#10;--- &#10;{&#10;	"status": "Gateway Timeout", &#10;	"message": "Wathq API request timed out. Please try again."&#10;}]' doc:name="Set Timeout Error Payload" doc:id="65866b74-6085-4281-bf1f-82af160cc811" />
+						</on-error-continue>
+						<on-error-continue enableNotifications="true" logException="true" doc:name="On Error Continue5" doc:id="9b06c554-e842-426f-8ac6-91ee8ff04d3e" type="ANY" >
+							<logger level="ERROR" doc:name="Logger" doc:id="a3d225a4-e9d6-4838-8c91-f2674cfa9d72" message="#['Unexpected error: ' ++ error.description]" />
+							<set-variable value="500" doc:name="Set Status 50" doc:id="eb14af44-8824-4cd3-b3d6-bfb8253171e5" variableName="httpStatus" />
+							<set-payload value='#[output application/json &#10;--- &#10;{&#10;	"status": "Internal Server Error", &#10;	"message": "An unexpected error occurred while processing your request."&#10;}]' doc:name="Set Default Error Payload" doc:id="b72899f7-e6f2-4b60-89fc-e51c4905e72f" />
+						</on-error-continue>
+						
+					</error-handler>
+				</try>
+				
+
+		
+</when>
+			<otherwise >
+				<set-payload value="The Requested Path Not Founded" doc:name="Set Payload" doc:id="f182111f-aedb-4f1b-9190-a5f642491d89" />
+			</otherwise>
+		</choice>
+
+		
+		<set-payload value='#[%dw 2.0&#10;output application/json&#10;---&#10;{&#10;  "errorCode": "90000",&#10;  "response": payload&#10;}]' doc:name="Set Payload" doc:id="b2fb183a-194d-482e-aac0-3d08a713ab75" />
+		<error-handler>
+ <on-error-propagate enableNotifications="true" logException="true" doc:name="On Error Propagate" type="ANY">
+				<set-payload value='#[%dw 2.0&#10;output application/json&#10;---&#10;{&#10;    "Error" : error.description&#10;}]' doc:name="Return Error" doc:id="05f5d870-7cd8-41ab-a0d9-dd45628da511" />
+    
+</on-error-propagate>
+		</error-handler>
+	</flow>
+	<sub-flow name="Error_Hanldin_Flow" doc:id="a87e23b7-d2ba-4a2f-b797-6e63d1f8ea87" >
+		<set-variable value="#[error.description]" doc:name="Set Variable" doc:id="c6c0b27f-f419-4ad1-9a07-6d7d21621f3f" variableName="error"/>
+		<set-payload value='#[%dw 2.0&#10;output application/json&#10;---&#10;{&#10;    "Error" : vars.error&#10;}]' doc:name="Set Payload" doc:id="4c8c16f5-2a7f-49b1-a6ba-020317e35d0e" />
+	</sub-flow>
+	<sub-flow name="Generate_HMAC_Signature" doc:id="811e1407-4322-4fb4-aa49-bb5663510c28" >
+		<logger level="INFO" doc:name="Logger" doc:id="6a7ac9fd-5640-45b4-a5e6-9de571498d2d" message="Flow to Caluclate the HMAC"/>
+		<java:new doc:name="New" doc:id="656c2259-d8f5-47c0-9eb3-bd6d3be81fbf" class="com.worldcheck.signature.HmacCalc" constructor="HmacCalc()" target="hmacCalc"/>
+		<java:invoke doc:name="Invoke" doc:id="2b3d4604-9ed7-4f2c-aa88-bb777eebd29b" instance="#[vars.hmacCalc]" class="com.worldcheck.signature.HmacCalc" method="calculateHMAC(java.lang.String,java.lang.String,java.lang.String,java.lang.String,java.lang.String)" >
+			<java:args ><![CDATA[#[{
+	apiKey : "${worldCheck.apiKey}",
+	apiSecret : "${worldCheck.apiSecret}",
+	method : vars.method,
+	url : "${worldCheck.baseUrl}" ++ vars.path,
+	payload: vars.requestBody
+}]]]></java:args>
+		</java:invoke>
+		<logger level="INFO" doc:name="Logger" doc:id="3722aa6f-9b66-4770-a049-06816954cc00" message="End of Calculating HMAC"/>
+	
+</sub-flow>
+
+	<flow doc:id="50de5f47-c631-4fda-900e-c24da572f484" name="CIF-TO-COMP" >
+		<scheduler doc:name="Scheduler" doc:id="675184dd-2582-4dbb-88ba-38896d316a82" >
+			<scheduling-strategy >
+				<fixed-frequency frequency="3" timeUnit="SECONDS"/>
+			</scheduling-strategy>
+		</scheduler>
+		<db:select doc:name="Get CIFs for Migration" doc:id="3527e439-55df-4bb3-9595-f85163b7cebf" config-ref="CoreDB">
+			<db:sql ><![CDATA[select * from CIF_COMPLIANCE where process = 'N']]></db:sql>
+		</db:select>
+		<choice doc:name="Choice" doc:id="970c1242-7bd2-4bda-830e-ceef0f2e5e4d">
+			<when expression="#[sizeOf(payload) != 0]">
+				<set-variable value="#[payload]" doc:name="Store CIF" doc:id="fab422b2-8141-42e3-a3bb-ae42f4241ca3" variableName="cifToMigrate" />
+				<foreach doc:name="For Each" doc:id="e2c96a1c-bfed-4ca9-8696-3f2d4a51441d" collection="#[vars.cifToMigrate]">
+			<set-variable value="#[payload.id]" doc:name="Get CIF ID" doc:id="889e290d-b14a-42bf-bd4b-5134b2fc1da2" variableName="cifId" />
+			<db:select doc:name="Get CIF Details" doc:id="4d00aee4-7d46-4086-9176-838fc985bf7f" config-ref="CoreDB">
+				<db:sql><![CDATA[SELECT 
+CIF.S201000_0002 AS CIF_NO,
+CIF.S201000_0502 AS COMM_NAME,
+CIF.S201000_0504 AS COMM_NAME_AR,
+CIF1.S201001_0750_28 AS TRAD_NAME,
+CIF1.S201001_0870_05 AS DATE_OF_ISSUE,
+CNTRY.s200500_0501 AS CNTRY_FULL_NAME,
+CIF.S201000_0590 AS COMM_REGS_NUM,
+CIF1.S201001_0460_09 AS UNI_TEST
+FROM S001_201000 CIF
+JOIN S001_201001 CIF1 ON CIF1.S201000_0001 = CIF.S201000_0001
+LEFT JOIN S001_200500 CNTRY ON CIF.S200500_0001 = CNTRY.S200500_0001
+WHERE CIF.S201000_0001 = :cifId]]></db:sql>
+				<db:input-parameters><![CDATA[#[{
+	"cifId" : vars.cifId
+}]]]></db:input-parameters>
+			</db:select>
+			<set-variable value="#[payload[0]]" doc:name="Store CIF Details" doc:id="97bfca4c-2e6f-41e0-9211-3e80ace46603" variableName="cifDetails" />
+					<choice doc:name="Choice" doc:id="0f30ec57-cced-470f-bf20-3b14ad76e766" >
+						<when expression="#[vars.cifDetails !=null and sizeOf(vars.cifDetails) != 0]">
+							<db:insert doc:name="Create Main Info Record" doc:id="e90b32f0-37f7-4885-8e2e-6bb04b3099bc" config-ref="OCPDB">
+				<db:sql><![CDATA[INSERT INTO S001_900850 (
+    S900850_0001,
+    S999999_2010,
+    S999999_1229,
+    S999999_1239,
+    S900850_1258
+)
+VALUES (
+    nextval('S_S001_900850_0001'), 
+    CURRENT_DATE,                  
+    1,
+    0,
+    44
+); ]]></db:sql>
+			</db:insert>
+							<db:select doc:name="GET MAX ID" doc:id="c774f8bd-ae6b-488f-9fc9-a5ff93fcea5e" config-ref="OCPDB">
+				<db:sql><![CDATA[select MAX(S900850_0001) AS MAX_ID FROM S001_900850]]></db:sql>
+			</db:select>
+							<set-variable value="#[payload[0].MAX_ID]" doc:name="Store Max ID" doc:id="e4f0e995-db31-4370-9086-87e834cb3685" variableName="maxId" />
+							<db:insert doc:name="Insert Main Info Details" doc:id="1a909569-fbbb-448e-9fab-4eeaed746ac7" config-ref="OCPDB">
+				<db:sql><![CDATA[INSERT INTO S001_900860 (
+            S900860_0001,
+            S999999_2010,
+            S999999_1229,
+            S999999_1239,
+            S900860_1261,
+            S900860_0957,
+            S900860_0975,
+            S900860_0999,
+            S900850_0001
+        )
+       VALUES
+    (nextval('S_S001_900860_0001'),CURRENT_DATE, 1, 0, 0, NULL, 'cif',        :cifNo,       :maxId),
+    (nextval('S_S001_900860_0001'),CURRENT_DATE, 1, 0, 0, NULL, 'commercialName',        :commName,       :maxId),
+    (nextval('S_S001_900860_0001'), CURRENT_DATE, 1, 0, 0, NULL, 'tradingName',       :tradeName,       :maxId),
+    (nextval('S_S001_900860_0001'), CURRENT_DATE, 1, 0, 0, NULL, 'dateOfIssue',     :dateOfIssue,       :maxId),
+    (nextval('S_S001_900860_0001'), CURRENT_DATE, 1, 0, 0, NULL, 'countryOfIssueFullName',      :country,       :maxId),
+	(nextval('S_S001_900860_0001'), CURRENT_DATE, 1, 0, 0, NULL, 'commercialRegestrationNumber',      :regsNumber,       :maxId),
+	(nextval('S_S001_900860_0001'), CURRENT_DATE, 1, 0, 0, NULL, 'UnifiedNumberTest',      :uniTest,      :maxId),
+	(nextval('S_S001_900860_0001'), CURRENT_DATE, 1, 0, 0, NULL, 'caseId',      ' ',       :maxId),
+	(nextval('S_S001_900860_0001'), CURRENT_DATE, 1, 0, 0, NULL, 'caseSystemId',      ' ',       :maxId),
+	(nextval('S_S001_900860_0001'), CURRENT_DATE, 1, 0, 0, NULL, 'caseCreationDate',      ' ',       :maxId),
+	(nextval('S_S001_900860_0001'), CURRENT_DATE, 1, 0, 0, NULL, 'lastScreenedDatesByProviderType',      ' ',       :maxId),
+	(nextval('S_S001_900860_0001'), CURRENT_DATE, 1, 0, 0, NULL, 'reportId',      ' ',       :maxId),
+	(nextval('S_S001_900860_0001'), CURRENT_DATE, 1, 0, 0, NULL, 'cifId',      :cifId,       :maxId),
+	(nextval('S_S001_900860_0001'), CURRENT_DATE, 1, 0, 0, NULL, 'commNameAr',      :commNameAr,       :maxId),
+	(nextval('S_S001_900860_0001'), CURRENT_DATE, 1, 0, 0, NULL, 'isApproved',      ' ',       :maxId)
+	
+	]]></db:sql>
+				<db:input-parameters><![CDATA[#[{
+	"maxId":vars.maxId,
+	"cifNo": vars.cifDetails.CIF_NO default " ",
+	"commName": vars.cifDetails.COMM_NAME default " ",
+	"tradeName":vars.cifDetails.TRAD_NAME default " ",
+	"dateOfIssue":vars.cifDetails.DATE_OF_ISSUE default " ",
+	"country":vars.cifDetails.CNTRY_FULL_NAME default " ",
+	"regsNumber":vars.cifDetails.COMM_REGS_NUM default " ",
+	"uniTest":vars.cifDetails.UNI_TEST default " ",
+	"cifId": vars.cifId default " ",
+	"commNameAr": vars.cifDetails.COMM_NAME_AR default " "
+}]]]></db:input-parameters>
+			</db:insert>
+							<flow-ref doc:name="Start ShareHolder Flow" doc:id="3dd2d7a2-d4a2-4f36-b93f-552766adfbba" name="MigrateShareHolderDetails" />
+							<flow-ref doc:name="Start Flow of Managment Info" doc:id="45e63ed2-a766-4af9-a26d-04118c111192" name="ManagmentInfoMigration"/>
+							<db:update doc:name="Mark Row As Processd" doc:id="03b79b03-502c-4371-a48b-cc3df74747b1" config-ref="CoreDB">
+				<db:sql><![CDATA[UPDATE CIF_COMPLIANCE SET process ='Y' where id = :id;]]></db:sql>
+				<db:input-parameters><![CDATA[#[{
+	"id": vars.cifId
+}]]]></db:input-parameters>
+			</db:update>
+							<http:request method="POST" doc:name="Send Email For Compliance" doc:id="c865e1de-1da6-471a-9a8f-95c7562142b4" config-ref="GLFL_OCP" path="/callservice">
+						<http:body><![CDATA[#[%dw 2.0
+output application/json
+---
+{
+    "request":{
+        "subject" : "Action Required: New CIF Created for Compliance Review",
+        "message":"A new Customer Information File (CIF) has been created on the Compliance Dashboard and requires your review and approval",
+        "isHtml":true
+    }
+}]]]></http:body>
+						<http:headers><![CDATA[#[output application/java
+---
+{
+	"serviceKey" : "sendApplicationEmailWithoutTo"
+}]]]></http:headers>
+					</http:request>
+						</when>
+						<otherwise >
+							<logger level="INFO" doc:name="Logger" doc:id="a0094835-4cdb-4e21-a391-a0b0279c45e3" message="CIF Not Found in Synergies System"/>
+						</otherwise>
+					</choice>
+		</foreach>
+			</when>
+			<otherwise >
+				<logger level="INFO" doc:name="Logger" doc:id="b915490f-fda0-4988-b0e6-b1b4f9517450" message="No CIF for Migration"/>
+			</otherwise>
+		</choice>
+	</flow>
+	<sub-flow name="MigrateShareHolderDetails" doc:id="c4315dc0-85da-4403-a84d-3d8663633666" >
+		<db:select doc:name="Get Share Holder Details" doc:id="967e7899-62ab-4ef0-bbc2-6e0e7ada62e6" config-ref="CoreDB">
+			<db:sql ><![CDATA[select
+	SH.S201080_0001 as shareholder_id,
+    SH.S201080_0530 AS sh_name,
+    SH.S201080_0531 AS sh_name_ar,
+    SH.S201080_0555 AS phone,
+    SH.S201080_0526 AS email,
+    CIF_TYPE.S200800_0502 AS cif_type,
+    SH.S201080_0845 AS DOB,
+    SH.S201080_0144 AS perc_ship,
+    COUNTRY.S200500_0501 AS COUNTRY,
+    NAT.S200500_0501 AS NAT
+from
+    S001_201080 SH
+    JOIN S001_201000 CIF ON SH.S201000_0001 = CIF.S201000_0001
+    LEFT JOIN S001_200800 CIF_TYPE ON SH.S200800_0001 = CIF_TYPE.S200800_0001
+    LEFT JOIN S001_200500 COUNTRY ON SH.S200500_0001 = COUNTRY.S200500_0001
+    LEFT JOIN S001_200500 NAT ON SH.S200500_0001_01 = NAT.S200500_0001
+where
+    CIF.S201000_0001 = :cifId]]></db:sql>
+			<db:input-parameters ><![CDATA[#[{
+	"cifId" : vars.cifId
+}]]]></db:input-parameters>
+		</db:select>
+		<set-variable value="#[payload]" doc:name="Store ShareHolder Details" doc:id="bac61165-7ead-402d-be0b-6701e17c1f5c" variableName="shareHolderDetails"/>
+		<choice doc:name="Choice" doc:id="5f61a565-ec20-4688-8531-2031c8222cdf" >
+			<when expression="#[vars.shareHolderDetails !=null and sizeOf(vars.shareHolderDetails) != 0]">
+				<foreach doc:name="For Each" doc:id="7f7562a2-3226-4a5c-a935-f061bd1fa8da" collection="#[vars.shareHolderDetails]">
+					<choice doc:name="Choice" doc:id="79e6a2b8-5022-4d97-a202-6ea6273a9a25">
+					<when expression="#[payload.perc_ship &gt; 20]">
+							<set-variable value="#[payload]" doc:name="Store ShareHolder Row" doc:id="90c1a50a-d802-4432-a6ed-1e3292505c7a" variableName="shareHolderRow"/>
+							<db:insert doc:name="Insert MainInfo-Shareholder" doc:id="0d90c82d-aea1-407e-8701-40c5dd1d5804" config-ref="OCPDB">
+								<db:sql ><![CDATA[INSERT INTO S001_900850 (
+    S900850_0001,
+    S999999_2010,
+    S999999_1229,
+    S999999_1239,
+    S900850_1258
+)
+VALUES (
+    nextval('S_S001_900850_0001'), 
+    CURRENT_DATE,                  
+    1,
+    0,
+    45
+); ]]></db:sql>
+							</db:insert>
+							<db:select doc:name="Get MAX ID" doc:id="c6de2567-8b38-4846-95af-81dabbb65bb0" config-ref="OCPDB">
+								<db:sql ><![CDATA[select MAX(S900850_0001) AS MAX_ID FROM S001_900850]]></db:sql>
+							</db:select>
+							<set-variable value="#[payload[0].MAX_ID]" doc:name="Store MAX__D" doc:id="6934d9c5-4728-40b6-90f8-270fc88810ab" variableName="max_id_new"/>
+							<db:insert doc:name="Insert MainInfo Details-Shareholder" doc:id="714e3389-e235-4d00-b42d-1a96ce36acd2" config-ref="OCPDB">
+								<db:sql ><![CDATA[INSERT INTO S001_900860 (
+            S900860_0001,
+            S999999_2010,
+            S999999_1229,
+            S999999_1239,
+            S900860_1261,
+            S900860_0957,
+            S900860_0975,
+            S900860_0999,
+            S900850_0001
+        )
+       VALUES
+    (nextval('S_S001_900860_0001'),CURRENT_DATE, 1, 0, 0, NULL, 'name',        :name,       :maxId),
+    (nextval('S_S001_900860_0001'),CURRENT_DATE, 1, 0, 0, NULL, 'phone',        :phone,       :maxId),
+    (nextval('S_S001_900860_0001'), CURRENT_DATE, 1, 0, 0, NULL, 'email',       :email,       :maxId),
+    (nextval('S_S001_900860_0001'), CURRENT_DATE, 1, 0, 0, NULL, 'cif_type',     :cif_type,       :maxId),
+    (nextval('S_S001_900860_0001'), CURRENT_DATE, 1, 0, 0, NULL, 'dob',      :dob,       :maxId),
+	(nextval('S_S001_900860_0001'), CURRENT_DATE, 1, 0, 0, NULL, 'perc_ship',      :perc_ship,       :maxId),
+	(nextval('S_S001_900860_0001'), CURRENT_DATE, 1, 0, 0, NULL, 'country',      :country,      :maxId),
+	(nextval('S_S001_900860_0001'), CURRENT_DATE, 1, 0, 0, NULL, 'caseId',      ' ',       :maxId),
+	(nextval('S_S001_900860_0001'), CURRENT_DATE, 1, 0, 0, NULL, 'caseSystemId',      ' ',       :maxId),
+	(nextval('S_S001_900860_0001'), CURRENT_DATE, 1, 0, 0, NULL, 'caseCreationDate',      ' ',       :maxId),
+	(nextval('S_S001_900860_0001'), CURRENT_DATE, 1, 0, 0, NULL, 'lastScreenedDatesByProviderType',      ' ',       :maxId),
+	(nextval('S_S001_900860_0001'), CURRENT_DATE, 1, 0, 0, NULL, 'reportId',      ' ',       :maxId),
+	(nextval('S_S001_900860_0001'), CURRENT_DATE, 1, 0, 0, NULL, 'nationality',      :nat,       :maxId),
+	(nextval('S_S001_900860_0001'), CURRENT_DATE, 1, 0, 0, NULL, 'parentCIFId',      :parentCIFId,       :maxId),
+	(nextval('S_S001_900860_0001'), CURRENT_DATE, 1, 0, 0, NULL, 'nameArabic',      :nameArabic,       :maxId),
+	(nextval('S_S001_900860_0001'), CURRENT_DATE, 1, 0, 0, NULL, 'shareHolderId',      :shareHolderId,       :maxId)
+	
+	]]></db:sql>
+								<db:input-parameters ><![CDATA[#[{
+	"maxId":vars.max_id_new,
+	"name": vars.shareHolderRow.sh_name default " ",
+	"phone": vars.shareHolderRow.phone default " ",
+	"email":vars.shareHolderRow.email default " " ,
+	"cif_type":vars.shareHolderRow.cif_type default " ",
+	"dob":vars.shareHolderRow.DOB default " ",
+	"perc_ship":vars.shareHolderRow.perc_ship default " ",
+	"country":vars.shareHolderRow.COUNTRY default " ",
+	"nat": vars.shareHolderRow.NAT default " ",
+	"parentCIFId" : vars.cifId default " ",
+	"nameArabic":vars.shareHolderRow.sh_name_ar default " ",
+	"shareHolderId" : vars.shareHolderRow.shareholder_id default " "
+}]]]></db:input-parameters>
+							</db:insert>
+						</when>
+						<otherwise >
+							<logger level="INFO" doc:name="Logger" doc:id="98db8183-4202-4ec6-b350-16251daffd5a" message="Share Holder Must Holder % greater than 20 to be moved for comliance cleareance"/>
+						</otherwise>
+				</choice>
+				</foreach>
+			</when>
+			<otherwise >
+				<logger level="INFO" doc:name="Logger" doc:id="397c26f2-d870-4f10-b3c8-a6771bac7be8" message="No Share Holder Details with this CIF"/>
+			</otherwise>
+		</choice>
+	</sub-flow>
+	<sub-flow name="ManagmentInfoMigration" doc:id="7fcab570-0bec-4547-b28c-50338bebd03f" >
+		<db:select doc:name="Get Managment Info Details" doc:id="f7583db0-9f31-4010-94e2-ec8a8a6dcee5" config-ref="CoreDB">
+			<db:sql ><![CDATA[select
+	SH.S201066_0001 as sh_id,
+    SH.S201066_0502 AS sh_name,
+    SH.S201066_0501 AS phone,
+    SH.S201066_0503 AS email,
+    SH.S201066_0845 AS DOB,
+    COUNTRY.S200500_0501 AS NAT,
+    SH.S201066_0750_01 AS POST
+from
+    S001_201066 SH
+    JOIN S001_201000 CIF ON SH.S201000_0001 = CIF.S201000_0001
+    LEFT JOIN S001_200500 COUNTRY ON SH.S200500_0001 = COUNTRY.S200500_0001
+where
+    CIF.S201000_0001 = :cifId]]></db:sql>
+			<db:input-parameters ><![CDATA[#[{
+	"cifId" : vars.cifId
+}]]]></db:input-parameters>
+		</db:select>
+		<set-variable value="#[payload]" doc:name="Store Managment Info Details" doc:id="4ea3354a-1c8a-4c8e-825e-0356c382409b" variableName="managmentInfoDetails"/>
+		<choice doc:name="Choice" doc:id="223f8684-6a28-49a8-b03b-1785b60d626c" >
+			<when expression="#[vars.managmentInfoDetails !=null and sizeOf(vars.managmentInfoDetails) != 0]">
+				<foreach doc:name="For Each" doc:id="a1e0a19e-6197-4e0e-a3d3-dddb64d09e8e" collection="#[vars.managmentInfoDetails]">
+					<set-variable value="#[payload]" doc:name="Store Managment Info Row" doc:id="a3558324-fe0d-43d8-9817-b259c4cb0f46" variableName="managmentInfoRow" />
+					<db:insert doc:name="Insert MainInfo-Managment" doc:id="c6e2a42d-d22b-4185-9fd2-7b0d5909d5ca" config-ref="OCPDB">
+								<db:sql><![CDATA[INSERT INTO S001_900850 (
+    S900850_0001,
+    S999999_2010,
+    S999999_1229,
+    S999999_1239,
+    S900850_1258
+)
+VALUES (
+    nextval('S_S001_900850_0001'), 
+    CURRENT_DATE,                  
+    1,
+    0,
+    43
+); ]]></db:sql>
+							</db:insert>
+					<db:select doc:name="Get MAX ID" doc:id="960250cf-d2df-4ebe-9fa2-1eab228c7764" config-ref="OCPDB">
+								<db:sql><![CDATA[select MAX(S900850_0001) AS MAX_ID FROM S001_900850]]></db:sql>
+							</db:select>
+					<set-variable value="#[payload[0].MAX_ID]" doc:name="Store MAX__D" doc:id="142d280c-d505-4f5a-82ee-9b8651f38c68" variableName="max_id_new_2" />
+					<db:insert doc:name="Insert MainInfo Details-Managment" doc:id="32db84d2-a861-4639-aaf0-7dfab027503a" config-ref="OCPDB">
+								<db:sql><![CDATA[INSERT INTO S001_900860 (
+            S900860_0001,
+            S999999_2010,
+            S999999_1229,
+            S999999_1239,
+            S900860_1261,
+            S900860_0957,
+            S900860_0975,
+            S900860_0999,
+            S900850_0001
+        )
+       VALUES
+    (nextval('S_S001_900860_0001'),CURRENT_DATE, 1, 0, 0, NULL, 'name',        :name,       :maxId),
+    (nextval('S_S001_900860_0001'),CURRENT_DATE, 1, 0, 0, NULL, 'phone',        :phone,       :maxId),
+    (nextval('S_S001_900860_0001'), CURRENT_DATE, 1, 0, 0, NULL, 'email',       :email,       :maxId),
+    (nextval('S_S001_900860_0001'), CURRENT_DATE, 1, 0, 0, NULL, 'dob',      :dob,       :maxId),
+	(nextval('S_S001_900860_0001'), CURRENT_DATE, 1, 0, 0, NULL, 'caseId',      ' ',       :maxId),
+	(nextval('S_S001_900860_0001'), CURRENT_DATE, 1, 0, 0, NULL, 'caseSystemId',      ' ',       :maxId),
+	(nextval('S_S001_900860_0001'), CURRENT_DATE, 1, 0, 0, NULL, 'caseCreationDate',      ' ',       :maxId),
+	(nextval('S_S001_900860_0001'), CURRENT_DATE, 1, 0, 0, NULL, 'lastScreenedDatesByProviderType',      ' ',       :maxId),
+	(nextval('S_S001_900860_0001'), CURRENT_DATE, 1, 0, 0, NULL, 'reportId',      ' ',       :maxId),
+	(nextval('S_S001_900860_0001'), CURRENT_DATE, 1, 0, 0, NULL, 'nationality',      :nat,       :maxId),
+	(nextval('S_S001_900860_0001'), CURRENT_DATE, 1, 0, 0, NULL, 'managementPosition',      :post,       :maxId),
+	(nextval('S_S001_900860_0001'), CURRENT_DATE, 1, 0, 0, NULL, 'parentCIFId',      :parentCIFId,       :maxId),
+	(nextval('S_S001_900860_0001'), CURRENT_DATE, 1, 0, 0, NULL, 'managerId',      :managerId,       :maxId)
+	]]></db:sql>
+								<db:input-parameters><![CDATA[#[{
+	"maxId":vars.max_id_new_2,
+	"name": vars.managmentInfoRow.sh_name default " ",
+	"phone": vars.managmentInfoRow.phone default " ",
+	"email":vars.managmentInfoRow.email default " " ,
+	"dob":vars.managmentInfoRow.DOB default " " ,
+	"nat": vars.managmentInfoRow.NAT default " ",
+	"post" : vars.managmentInfoRow.POST default " ",
+	"parentCIFId" : vars.cifId default " ",
+	"managerId" : vars.managmentInfoRow.sh_id default " "
+}]]]></db:input-parameters>
+							</db:insert>
+				</foreach>
+			</when>
+			<otherwise >
+				<logger level="INFO" doc:name="Logger" doc:id="5f5cf60f-52f9-4122-8db9-955a9a9c0fab" message="No Managment Info Details with this CIF"/>
+			</otherwise>
+		</choice>
+	</sub-flow>
+	<sub-flow name="FormatResolutionToolKit" doc:id="877cce48-fca6-42f4-91be-d9a18f76352a" >
+		<java:new doc:name="New" doc:id="c2d7045e-2832-4abd-b9b8-885ea28ccabd" class="resolution.tool.kit.ResolutionToolKitService"  constructor="ResolutionToolKitService()" target="resolutionToolKitService"/>
+			<java:invoke doc:name="Invoke" doc:id="0e9b1f19-debb-4cab-ae49-a801a6d07a4c" instance="#[vars.resolutionToolKitService]" class="resolution.tool.kit.ResolutionToolKitService" method="listResolutionToolKitFormmatted(java.lang.String)" >
+			<java:args ><![CDATA[#[{
+	"response": vars.response
+}]]]></java:args>
+		</java:invoke>
+	</sub-flow>
+</mule>
